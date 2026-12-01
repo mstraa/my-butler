@@ -1,3 +1,5 @@
+import { format } from 'date-fns';
+import { fr } from 'date-fns/locale';
 import * as Haptics from 'expo-haptics';
 import { router } from 'expo-router';
 import { useState } from 'react';
@@ -15,6 +17,8 @@ import { clearAllData } from '@/db/seed';
 import { seedTestData } from '@/db/test-data';
 import { invalidate, useDbMutation, useDbQuery } from '@/db/use-query';
 import { getVacation, setVacation } from '@/db/vacation';
+import { getLastBackup, saveBackupToFolder, shareBackup } from '@/lib/backup';
+import { parseStamp } from '@/lib/dates';
 import {
   alarmSound, alarmsFullScreenAllowed, nativeAlarms, notificationsAllowed, openAlarmFullScreenSettings, setupNotifications, testAlarm,
   testNotification,
@@ -28,14 +32,15 @@ type Category = { id: number; key: string; name: string; color: string };
 export default function SettingsScreen() {
   const mutate = useDbMutation();
   const { data } = useDbQuery(async (db) => {
-    const [categories, demo, notif, allowed, vacation] = await Promise.all([
+    const [categories, demo, notif, allowed, vacation, lastBackup] = await Promise.all([
       db.getAllAsync<Category>('SELECT id, key, name, color FROM categories ORDER BY sort'),
       db.getFirstAsync<{ value: string }>("SELECT value FROM settings WHERE key = 'demo_data'"),
       getNotifSettings(db),
       notificationsAllowed(),
       getVacation(db),
+      getLastBackup(db),
     ]);
-    return { categories, demo: demo?.value === '1', notif, allowed, vacation, fullScreen: alarmsFullScreenAllowed(), sound: alarmSound() };
+    return { categories, demo: demo?.value === '1', notif, allowed, vacation, lastBackup, fullScreen: alarmsFullScreenAllowed(), sound: alarmSound() };
   });
 
   const setNotif = <K extends keyof NotifSettings>(key: K, value: NotifSettings[K]) => {
@@ -64,6 +69,25 @@ export default function SettingsScreen() {
     );
 
   const [loading, setLoading] = useState(false);
+  const [backingUp, setBackingUp] = useState<'folder' | 'share' | null>(null);
+  const backup = async (how: 'folder' | 'share') => {
+    setBackingUp(how);
+    try {
+      if (how === 'folder') {
+        const name = await mutate(saveBackupToFolder);
+        if (name) {
+          Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+          showDialog('Sauvegarde enregistrée', `Fichier « ${name} » dans le dossier choisi.`);
+        }
+      } else {
+        await mutate(shareBackup);
+      }
+    } catch (e) {
+      showDialog('Échec de la sauvegarde', e instanceof Error ? e.message : String(e));
+    } finally {
+      setBackingUp(null);
+    }
+  };
   const [pickingSound, setPickingSound] = useState(false);
   const confirmTestData = () =>
     showDialog(
@@ -201,6 +225,46 @@ export default function SettingsScreen() {
 
         <Section title="Google Agenda">
           <GoogleCalendarSettings categories={data?.categories ?? []} />
+        </Section>
+
+        <Section title="Sauvegarde">
+          <AppText variant="body" color={colors.textSecondary} style={{ lineHeight: 20 }}>
+            Une copie complète de la base (agenda, tâches, objectifs, suivis, repas, dépenses…), à garder hors du
+            téléphone. Les photos des envies n&apos;y sont pas.
+          </AppText>
+          <Pressable
+            onPress={() => backup('folder')}
+            disabled={!!backingUp}
+            accessibilityRole="button"
+            style={({ pressed }) => [styles.devBtn, (pressed || backingUp === 'folder') && { opacity: 0.7 }]}>
+            {backingUp === 'folder' ? (
+              <ActivityIndicator color={colors.text} />
+            ) : (
+              <AppText style={{ fontFamily: fonts.bodySemiBold, fontSize: 14 }}>Enregistrer dans un dossier</AppText>
+            )}
+          </Pressable>
+          <AppText variant="caption">
+            Android refuse la racine du téléphone et celle de Téléchargements : choisis ou crée un sous-dossier, par
+            exemple Téléchargements &gt; Sauvegardes.
+          </AppText>
+          <Pressable
+            onPress={() => backup('share')}
+            disabled={!!backingUp}
+            accessibilityRole="button"
+            style={({ pressed }) => [styles.devBtn, (pressed || backingUp === 'share') && { opacity: 0.7 }]}>
+            {backingUp === 'share' ? (
+              <ActivityIndicator color={colors.text} />
+            ) : (
+              <AppText style={{ fontFamily: fonts.bodySemiBold, fontSize: 14 }}>Partager (Drive, e-mail…)</AppText>
+            )}
+          </Pressable>
+          {data && (
+            <AppText variant="caption" style={styles.hint}>
+              {data.lastBackup
+                ? `Dernier enregistrement dans un dossier : ${format(parseStamp(data.lastBackup), "d MMM yyyy 'à' HH:mm", { locale: fr })}`
+                : 'Aucun enregistrement dans un dossier pour l’instant.'}
+            </AppText>
+          )}
         </Section>
 
         {data?.demo && (
